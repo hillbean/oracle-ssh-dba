@@ -47,7 +47,6 @@ SELECT 'CDB='||cdb FROM v$database;
 SELECT 'CREATED='||TO_CHAR(created,'YYYY-MM-DD HH24:MI:SS') FROM v$database;
 SELECT 'RESETLOGS='||TO_CHAR(resetlogs_time,'YYYY-MM-DD HH24:MI:SS') FROM v$database;
 SELECT 'COMP='||product||'|'||version||'|'||status FROM product_component_version WHERE product LIKE 'Oracle%' AND ROWNUM<=8;
-PROMPT ---- sqlpatch ----
 SELECT 'SQLPATCH='||patch_id||'|'||patch_type||'|'||action||'|'||status||'|'||description||'|'||TO_CHAR(action_time,'YYYY-MM-DD HH24:MI:SS')
   FROM (
         SELECT patch_id, patch_type, action, status, description, action_time
@@ -55,18 +54,14 @@ SELECT 'SQLPATCH='||patch_id||'|'||patch_type||'|'||action||'|'||status||'|'||de
          ORDER BY action_time DESC
        )
  WHERE ROWNUM <= 20;
-PROMPT ---- archive dest ----
 SELECT 'ARCH_DEST='||dest_id||'|'||status||'|'||destination
   FROM v$archive_dest
  WHERE destination IS NOT NULL;
-PROMPT ---- fra ----
 SELECT 'FRA='||name||'|LIMIT_MB='||ROUND(space_limit/1024/1024)||'|USED_MB='||ROUND(space_used/1024/1024)||'|RECLAIMABLE_MB='||ROUND(space_reclaimable/1024/1024)
   FROM v$recovery_file_dest;
-PROMPT ---- tablespace ----
 SELECT 'TBS='||tablespace_name||'|USED_PCT='||ROUND(used_percent,1)
   FROM dba_tablespace_usage_metrics
  ORDER BY used_percent DESC;
-PROMPT ---- rman jobs ----
 SELECT 'RMAN_JOB='||TO_CHAR(start_time,'YYYY-MM-DD HH24:MI:SS')||'|'||NVL(TO_CHAR(end_time,'YYYY-MM-DD HH24:MI:SS'),'-')||'|'||status||'|'||input_type
   FROM (
         SELECT start_time, end_time, status, input_type

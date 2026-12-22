@@ -192,6 +192,10 @@ def upload_template(
     job_dir = job_dir or remote_job_dir()
     remote_script = f"{job_dir}/{name}"
     sftp_write(client, remote_script, src.read_bytes())
+    # Helper templates that the job scripts source must travel with them.
+    env_sh = REMOTE_TEMPLATES / "oracle_env.sh"
+    if env_sh.exists():
+        sftp_write(client, f"{job_dir}/oracle_env.sh", env_sh.read_bytes())
     exports = "\n".join(
         f"export {k}={sh_quote(v)}" for k, v in env.items() if v is not None and str(v) != ""
     )
