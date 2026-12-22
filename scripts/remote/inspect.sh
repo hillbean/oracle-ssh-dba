@@ -13,7 +13,6 @@ echo "HOST=$(hostname)"
 echo "ORACLE_SID=$ORACLE_SID"
 echo "ORACLE_HOME=$ORACLE_HOME"
 echo "ORACLE_USER_HOME=$ORACLE_USER_HOME"
-echo "BACKUP_ROOT=$BACKUP_ROOT"
 echo "ORATAB=${ORATAB:-none}"
 echo "---- oratab ----"
 list_sids
@@ -48,8 +47,52 @@ SELECT 'CDB='||cdb FROM v$database;
 SELECT 'CREATED='||TO_CHAR(created,'YYYY-MM-DD HH24:MI:SS') FROM v$database;
 SELECT 'RESETLOGS='||TO_CHAR(resetlogs_time,'YYYY-MM-DD HH24:MI:SS') FROM v$database;
 SELECT 'COMP='||product||'|'||version||'|'||status FROM product_component_version WHERE product LIKE 'Oracle%' AND ROWNUM<=8;
+PROMPT ---- sqlpatch ----
+SELECT 'SQLPATCH='||patch_id||'|'||patch_type||'|'||action||'|'||status||'|'||description||'|'||TO_CHAR(action_time,'YYYY-MM-DD HH24:MI:SS')
+  FROM (
+        SELECT patch_id, patch_type, action, status, description, action_time
+          FROM dba_registry_sqlpatch
+         ORDER BY action_time DESC
+       )
+ WHERE ROWNUM <= 20;
+PROMPT ---- archive dest ----
+SELECT 'ARCH_DEST='||dest_id||'|'||status||'|'||destination
+  FROM v$archive_dest
+ WHERE destination IS NOT NULL;
+PROMPT ---- fra ----
+SELECT 'FRA='||name||'|LIMIT_MB='||ROUND(space_limit/1024/1024)||'|USED_MB='||ROUND(space_used/1024/1024)||'|RECLAIMABLE_MB='||ROUND(space_reclaimable/1024/1024)
+  FROM v$recovery_file_dest;
+PROMPT ---- tablespace ----
+SELECT 'TBS='||tablespace_name||'|USED_PCT='||ROUND(used_percent,1)
+  FROM dba_tablespace_usage_metrics
+ ORDER BY used_percent DESC;
+PROMPT ---- rman jobs ----
+SELECT 'RMAN_JOB='||TO_CHAR(start_time,'YYYY-MM-DD HH24:MI:SS')||'|'||NVL(TO_CHAR(end_time,'YYYY-MM-DD HH24:MI:SS'),'-')||'|'||status||'|'||input_type
+  FROM (
+        SELECT start_time, end_time, status, input_type
+          FROM v$rman_backup_job_details
+         ORDER BY start_time DESC
+       )
+ WHERE ROWNUM <= 5;
 EXIT;
 SQL
+
+echo "---- archive dest disk ----"
+# Filesystem archive destinations only. Read-only df.
+if [ -f /tmp/ora_ssh_inspect_dests.$$ ]; then rm -f /tmp/ora_ssh_inspect_dests.$$; fi
+sqlplus -s / as sysdba <<'SQL' > /tmp/ora_ssh_inspect_dests.$$
+WHENEVER SQLERROR CONTINUE
+SET HEADING OFF FEEDBACK OFF PAGESIZE 0 LINESIZE 400 TRIMSPOOL ON
+SELECT destination FROM v$archive_dest WHERE destination IS NOT NULL;
+EXIT;
+SQL
+while IFS= read -r dest; do
+  dest=$(echo "$dest" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  case "$dest" in
+    /*) df -h "$dest" 2>/dev/null | awk 'NR==1 || !seen[$1]++' ;;
+  esac
+done < /tmp/ora_ssh_inspect_dests.$$
+rm -f /tmp/ora_ssh_inspect_dests.$$
 
 echo "---- listener ----"
 lsnrctl status 2>/dev/null | grep -E 'Alias|VERSION|STATUS of the LISTENER|Instance|READY|BLOCKED|Service ' | head -40 || echo "LISTENER=unknown"

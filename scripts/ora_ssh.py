@@ -21,8 +21,6 @@ REMOTE_TEMPLATES = SKILL_SCRIPTS / "remote"
 DEFAULT_CONFIG = Path.home() / ".oracle-ssh-dba" / "connections.json"
 CONFIRM_TOKEN = "CONFIRM_RESTORE"
 CONFIRM_WIPE = "CONFIRM_WIPE"
-SOURCE_PROFILES = {"source-database"}
-BACKUP_PROFILES = {"backup-database"}
 
 
 def die(msg: str, rc: int = 2) -> None:
@@ -69,14 +67,11 @@ def resolve_target(args: argparse.Namespace) -> dict:
         target["oracle_home"] = args.oracle_home
     if args.oracle_user:
         target["oracle_user"] = args.oracle_user
-    if getattr(args, "backup_root", None):
-        target["backup_root"] = args.backup_root
     if not target.get("host"):
         die("need --host or --profile")
     target.setdefault("ssh_user", "root")
     target.setdefault("oracle_user", "oracle")
     target.setdefault("ssh_port", 22)
-    target.setdefault("backup_root", "/home/oracle/backup/full")
     return target
 
 
@@ -181,26 +176,7 @@ def wrap_as_oracle(target: dict, inner: str) -> str:
     return f"su - {user} -c {sh_quote(inner)}"
 
 
-def target_role(target: dict) -> str:
-    role = (target.get("role") or "").strip().lower()
-    if role in ("source", "backup"):
-        return role
-    profile = (target.get("profile") or "").strip()
-    if profile in SOURCE_PROFILES:
-        return "source"
-    if profile in BACKUP_PROFILES:
-        return "backup"
-    return "other"
-
-
-def refuse_wipe_on_source(target: dict) -> None:
-    if target_role(target) == "source":
-        die("refusing to drop tables on source-database")
-
-
 def should_wipe_before_restore(args: argparse.Namespace, target: dict) -> bool:
-    if args.skip_wipe:
-        return False
     return bool(args.wipe_tables)
 
 
@@ -252,29 +228,18 @@ def cmd_init_config(args: argparse.Namespace) -> int:
         return 0
     example = {
         "hosts": {
-            "source-database": {
-                "host": "db-source.example.com",
-                "role": "source",
+            "oracle-db": {
+                "host": "db.example.com",
                 "ssh_user": "root",
                 "ssh_pass_file": str(Path.home() / "ssh.pass"),
                 "oracle_sid": "orcl",
                 "oracle_home": "/u01/app/oracle/product/19.0.0/dbhome_1",
-                "backup_root": "/home/oracle/backup/full",
-            },
-            "backup-database": {
-                "host": "db-backup.example.com",
-                "role": "backup",
-                "ssh_user": "root",
-                "ssh_pass_file": str(Path.home() / "ssh.pass"),
-                "oracle_sid": "orcl",
-                "oracle_home": "/u01/app/oracle/product/19.0.0/dbhome_1",
-                "backup_root": "/home/oracle/backup/from_source",
             },
         }
     }
     dest.write_text(json.dumps(example, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {dest}")
-    print("edit ssh_pass_file / ssh_key, then: ora_ssh.py inspect --profile source-database")
+    print("edit ssh_pass_file / ssh_key, then: python scripts/ora_ssh.py inspect --profile oracle-db")
     return 0
 
 
@@ -386,7 +351,6 @@ def start_job(
 
 
 def run_wipe(client, target: dict, args: argparse.Namespace, allow_not_open: bool) -> int:
-    refuse_wipe_on_source(target)
     date_tag = time.strftime("%Y%m%d_%H%M%S")
     owners = getattr(args, "owners", None) or ""
     extra = {
@@ -466,8 +430,6 @@ def cmd_backup(args: argparse.Namespace) -> int:
 def cmd_restore(args: argparse.Namespace) -> int:
     target = resolve_target(args)
     want_wipe = should_wipe_before_restore(args, target)
-    if want_wipe:
-        refuse_wipe_on_source(target)
     if (
         args.type == "datapump"
         and not want_wipe
@@ -495,6 +457,8 @@ def cmd_restore(args: argparse.Namespace) -> int:
             {
                 "BACKUP_SET_DIR": args.backup_dir,
                 "DBID": str(args.dbid),
+                "CONTROLFILE_BKP": args.controlfile or "",
+                "SPFILE_BKP": args.spfile or "",
                 "ARCH_DIR": args.arch_dir or "",
                 "UNTIL_SEQUENCE": str(args.until_sequence) if args.until_sequence else "",
                 "OPEN_RESETLOGS": "0" if args.no_resetlogs else "1",
@@ -539,8 +503,21 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return 0
     client = connect(target)
     try:
+        if args.type == "rman":
+            locate_extra = dict(extra)
+            locate_extra["LOCATE_ONLY"] = "1"
+            _locate_dir, locate_wrap = upload_template(client, "restore_rman.sh", oracle_env(target, locate_extra))
+            lrc, lout, lerr = run(
+                client,
+                wrap_as_oracle(target, f"bash {locate_wrap}"),
+                timeout=args.timeout,
+                get_pty=args.pty,
+            )
+            emit(lrc, lout, lerr)
+            if lrc != 0:
+                die("controlfile or spfile backup was not identified; restore not started")
         if want_wipe:
-            # RMAN can wipe only if the instance is still OPEN; closed library is replaced by datafiles.
+            # RMAN can wipe only if the instance is still OPEN; a closed database is replaced by datafiles.
             wrc = run_wipe(client, target, args, allow_not_open=(args.type == "rman"))
             if wrc != 0:
                 die("wipe failed; restore not started")
@@ -561,7 +538,6 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 def cmd_wipe_tables(args: argparse.Namespace) -> int:
     target = resolve_target(args)
-    refuse_wipe_on_source(target)
     if args.dry_run:
         print(
             f"WIPE_PLAN=drop non-Oracle user tables host={target['host']} "
@@ -706,6 +682,8 @@ def main() -> int:
     add_target_flags(p_res)
     p_res.add_argument("--type", choices=["rman", "datapump"], default="rman")
     p_res.add_argument("--backup-dir")
+    p_res.add_argument("--controlfile", help="controlfile backup file, when it is not the only match under --backup-dir")
+    p_res.add_argument("--spfile", help="spfile backup file, when it is not the only match under --backup-dir")
     p_res.add_argument("--arch-dir")
     p_res.add_argument("--dbid")
     p_res.add_argument("--until-sequence", type=int)
@@ -721,7 +699,6 @@ def main() -> int:
     p_res.add_argument("--dry-run", action="store_true")
     p_res.add_argument("--confirm")
     p_res.add_argument("--wipe-tables", action="store_true", help="drop user tables before restore")
-    p_res.add_argument("--skip-wipe", action="store_true")
     p_res.add_argument("--owners", help="comma-separated schemas to wipe (default: all user schemas)")
     p_res.add_argument("--wipe-timeout", type=int, default=1800)
     p_res.set_defaults(func=cmd_restore)

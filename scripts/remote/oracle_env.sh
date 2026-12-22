@@ -1,7 +1,7 @@
 #!/bin/bash
-# Resolve SID, HOME, BACKUP_ROOT on the server. Source this file.
-# HOME: oratab/pmon. BACKUP_ROOT: $ORACLE_USER_HOME/backup/full (source)
-# or $ORACLE_USER_HOME/backup/from_source (backup). User does not fill these.
+# Resolve SID, HOME and LOG_DIR on the server. Source this file.
+# HOME: oratab/pmon. BACKUP_ROOT has no default: it is only used when passed in
+# explicitly, and the backup scripts refuse to run without it.
 
 _ora_oratab() {
   if [ -f /etc/oratab ]; then echo /etc/oratab
@@ -43,14 +43,6 @@ if [ -z "${ORACLE_USER_HOME:-}" ]; then
   ORACLE_USER_HOME=${HOME:-/home/oracle}
 fi
 
-if [ -z "${BACKUP_ROOT:-}" ]; then
-  if [ "${ORA_SSH_ROLE:-}" = "backup" ]; then
-    BACKUP_ROOT="${ORACLE_USER_HOME}/backup/from_source"
-  else
-    BACKUP_ROOT="${ORACLE_USER_HOME}/backup/full"
-  fi
-fi
-
 if [ -z "${LOG_DIR:-}" ]; then
   LOG_DIR="${ORACLE_USER_HOME}/scripts/logs"
 fi
@@ -61,5 +53,9 @@ if [ -z "${ORACLE_SID:-}" ] || [ -z "${ORACLE_HOME:-}" ]; then
   return 2 2>/dev/null || exit 2
 fi
 
-export ORACLE_SID ORACLE_HOME ORATAB ORACLE_USER_HOME BACKUP_ROOT LOG_DIR
+export ORACLE_SID ORACLE_HOME ORATAB ORACLE_USER_HOME LOG_DIR
+# Pass BACKUP_ROOT through only when it was given explicitly.
+if [ -n "${BACKUP_ROOT:-}" ]; then
+  export BACKUP_ROOT
+fi
 export PATH="$ORACLE_HOME/bin:$PATH"

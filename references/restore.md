@@ -14,16 +14,15 @@
 
 用户明确说「确认还原」或 `CONFIRM_RESTORE` 之后，才加 `--confirm CONFIRM_RESTORE`。先 `--dry-run` 把计划打出来。
 
-控制文件和参数文件备份若不在 `--backup-dir` 这一层，先列出目录，找到实际位置后再写进计划。不要猜文件名，也不要假设某一种目录结构。
+还原开始时，脚本会在 `--backup-dir` 及其子目录里查找 `controlfile_*.bkp` 和 `spfile_*.bkp`，并列出找到的位置。这一层只有一个时用这一层的；这一层没有、子目录里只有一个时用子目录里的。找不到，或有多个无法唯一确定时，在清表和停库之前停止。多个时，把列出的实际文件分别用 `--controlfile` 和 `--spfile` 指定。不要猜文件名，也不要假设某一种目录结构。
 
 ## 清表
 
-还原默认不清业务表，也不按 `role=backup` 自动清表。
+还原默认不清业务表。
 
 只有用户单独同意清表时，才加 `--wipe-tables`。清表会 DROP 非 Oracle 维护用户下的表（`CASCADE CONSTRAINTS PURGE`）。
 
 - 不动 `SYS` / `SYSTEM` / `XDB` 等维护用户。
-- **禁止**对 `role=source` 的库清表。
 - 库必须是 `OPEN READ WRITE`。RMAN 若要还原的库已经关掉，会跳过清表（随后数据文件会被整库覆盖）。Data Pump 若用户同意清表，必须先清成功再导入。
 - 只清某些用户：`--owners SCOTT,HR`。
 - Data Pump 在不清表且 `TABLE_EXISTS=SKIP` 时会拒绝执行，避免留下旧行。这时要用户选择清表，或改用 `--table-exists REPLACE` 等明确策略。
@@ -31,19 +30,19 @@
 单独清表仍要用户同意：
 
 ```bash
-python ora_ssh.py wipe-tables --profile <name> --dry-run
-python ora_ssh.py wipe-tables --profile <name> --confirm CONFIRM_WIPE
+python scripts/ora_ssh.py wipe-tables --profile <name> --dry-run
+python scripts/ora_ssh.py wipe-tables --profile <name> --confirm CONFIRM_WIPE
 ```
 
 ## RMAN 还原
 
 ```bash
-python ora_ssh.py restore --profile <name> --type rman \
+python scripts/ora_ssh.py restore --profile <name> --type rman \
   --backup-dir <实际备份目录> \
   --arch-dir <实际归档目录> \
   --dbid 1234567890 --dry-run
 
-python ora_ssh.py restore --profile <name> --type rman \
+python scripts/ora_ssh.py restore --profile <name> --type rman \
   --backup-dir <实际备份目录> \
   --arch-dir <实际归档目录> \
   --dbid 1234567890 --confirm CONFIRM_RESTORE
@@ -64,12 +63,12 @@ PITR：`--until-sequence` 用**下一**个序号（要应用到 seq 24010，则 
 
 `--no-resetlogs` 只恢复到 MOUNT，留给用户自己 OPEN。
 
-目录里要有 `controlfile_*.bkp` 和 `spfile_*.bkp`。没有就先 `ls` 备份集，不要瞎猜文件名。
+目录或其子目录里要能唯一确定 `controlfile_*.bkp` 和 `spfile_*.bkp`。不能唯一确定时，用 `--controlfile` 和 `--spfile` 指定列出的文件，不要瞎猜文件名。
 
 ## Data Pump 导入
 
 ```bash
-python ora_ssh.py restore --profile <name> --type datapump \
+python scripts/ora_ssh.py restore --profile <name> --type datapump \
   --dump <实际导出文件> \
   --schemas SCOTT --table-exists REPLACE --dry-run
 ```

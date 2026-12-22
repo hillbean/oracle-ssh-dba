@@ -1,5 +1,5 @@
 #!/bin/bash
-# Data Pump import. DESTRUCTIVE for target schemas. Run as oracle.
+# Data Pump import. DESTRUCTIVE for the schemas being imported into. Run as oracle.
 set -euo pipefail
 
 . "$(dirname "$0")/oracle_env.sh"

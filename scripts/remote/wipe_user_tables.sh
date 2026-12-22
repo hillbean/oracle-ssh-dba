@@ -1,6 +1,6 @@
 #!/bin/bash
 # Drop all non-Oracle user tables on the current instance. DESTRUCTIVE.
-# Never run against the source/production database.
+# Run only after the user separately agrees to wipe tables.
 set -euo pipefail
 
 . "$(dirname "$0")/oracle_env.sh"

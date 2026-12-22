@@ -12,12 +12,79 @@ OPEN_RESETLOGS="${OPEN_RESETLOGS:-1}"
 LISTENER_HOST="${LISTENER_HOST:-}"
 LISTENER_PORT="${LISTENER_PORT:-1521}"
 
-CTL=$(ls -1 ${BACKUP_SET_DIR}/controlfile_*.bkp 2>/dev/null | head -1 || true)
-SPF=$(ls -1 ${BACKUP_SET_DIR}/spfile_*.bkp 2>/dev/null | head -1 || true)
-if [ -z "$CTL" ] || [ -z "$SPF" ]; then
-  echo "ERROR=controlfile or spfile backup not found in $BACKUP_SET_DIR"
-  ls -lh "$BACKUP_SET_DIR" || true
+CONTROLFILE_BKP="${CONTROLFILE_BKP:-}"
+SPFILE_BKP="${SPFILE_BKP:-}"
+LOCATE_ONLY="${LOCATE_ONLY:-0}"
+
+if [ ! -d "$BACKUP_SET_DIR" ]; then
+  echo "ERROR=backup directory not found: $BACKUP_SET_DIR"
   exit 2
+fi
+
+# Pick one backup piece. An explicit file wins. Otherwise use the only match
+# in BACKUP_SET_DIR itself, or the only match in its subdirectories.
+# If none or more than one remain, list what was found and fail.
+choose_piece() {
+  local label="$1" pattern="$2" explicit="$3"
+  local -a top=() all=()
+  local p
+  CHOSEN=""
+  if [ -n "$explicit" ]; then
+    if [ ! -f "$explicit" ]; then
+      echo "ERROR=${label} backup not found: $explicit"
+      return 2
+    fi
+    CHOSEN="$explicit"
+    echo "${label}=${CHOSEN}"
+    return 0
+  fi
+  while IFS= read -r p; do
+    [ -n "$p" ] && top+=("$p")
+  done < <(find "$BACKUP_SET_DIR" -maxdepth 1 -type f -name "$pattern" -print 2>/dev/null | LC_ALL=C sort)
+  while IFS= read -r p; do
+    [ -n "$p" ] && all+=("$p")
+  done < <(find "$BACKUP_SET_DIR" -type f -name "$pattern" -print 2>/dev/null | LC_ALL=C sort)
+  for p in "${all[@]}"; do
+    echo "${label}_FOUND=$p"
+  done
+  if [ "${#top[@]}" -eq 1 ]; then
+    CHOSEN="${top[0]}"
+    echo "${label}=${CHOSEN}"
+    return 0
+  fi
+  if [ "${#top[@]}" -eq 0 ] && [ "${#all[@]}" -eq 1 ]; then
+    CHOSEN="${all[0]}"
+    echo "${label}=${CHOSEN}"
+    return 0
+  fi
+  if [ "${#all[@]}" -eq 0 ]; then
+    echo "ERROR=${label} backup not found under $BACKUP_SET_DIR"
+  else
+    echo "ERROR=${label} backup is not unique under $BACKUP_SET_DIR; pass the file explicitly"
+  fi
+  return 2
+}
+
+locate_rc=0
+if choose_piece CONTROLFILE 'controlfile_*.bkp' "$CONTROLFILE_BKP"; then
+  CTL="$CHOSEN"
+else
+  locate_rc=2
+  CTL=""
+fi
+if choose_piece SPFILE 'spfile_*.bkp' "$SPFILE_BKP"; then
+  SPF="$CHOSEN"
+else
+  locate_rc=2
+  SPF=""
+fi
+if [ "$locate_rc" -ne 0 ]; then
+  echo "ERROR=controlfile or spfile backup was not identified; database was not shut down"
+  exit 2
+fi
+if [ "$LOCATE_ONLY" = "1" ]; then
+  echo "LOCATE_OK"
+  exit 0
 fi
 
 LOG_DIR="${LOG_DIR}"
