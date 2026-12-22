@@ -1,10 +1,12 @@
 # 还原
 
-还原会覆盖目标实例上的数据。先说清楚再动手。
+还原会覆盖要还原的实例上的数据。先说清楚再动手。
+
+还原到哪台库，只按用户这次指定的 profile 或主机。先看实际备份目录和已有的恢复说明，再出计划。
 
 ## 确认清单（必须跟用户对齐）
 
-- 目标主机、SID（尤其是 `source-database` 源库 vs `backup-database` 备份库）
+- 用户这次点名的主机、SID
 - 备份目录、是否带归档
 - DBID（`inspect` 或备份日志里的 `DBID=`）
 - 完全恢复还是 PITR（`SET UNTIL SEQUENCE`）
@@ -12,47 +14,51 @@
 
 用户明确说「确认还原」或 `CONFIRM_RESTORE` 之后，才加 `--confirm CONFIRM_RESTORE`。先 `--dry-run` 把计划打出来。
 
-## 还原到备份库前先清表
+控制文件和参数文件备份若不在 `--backup-dir` 这一层，先列出目录，找到实际位置后再写进计划。不要猜文件名，也不要假设某一种目录结构。
 
-往 `backup-database`（示例 `db-backup.example.com` / `192.0.2.20`）还原时，**默认先 DROP 所有非 Oracle 维护用户下的表**（`CASCADE CONSTRAINTS PURGE`），再做 RMAN 或 Data Pump。目的是清掉备份库里已有行，避免导入后主键/唯一约束冲突或出现重复条目。
+## 清表
+
+还原默认不清业务表，也不按 `role=backup` 自动清表。
+
+只有用户单独同意清表时，才加 `--wipe-tables`。清表会 DROP 非 Oracle 维护用户下的表（`CASCADE CONSTRAINTS PURGE`）。
 
 - 不动 `SYS` / `SYSTEM` / `XDB` 等维护用户。
-- **禁止**对 `source-database`（示例 `db-source.example.com` / `192.0.2.10`）清表。
-- 库必须是 `OPEN READ WRITE`。RMAN 若目标库已经关掉，会跳过清表（随后数据文件会被整库覆盖）。Data Pump 必须先清成功再导入。
-- `--skip-wipe` 可跳过。Data Pump 若跳过清表且 `TABLE_EXISTS=SKIP`，脚本会拒绝执行。
+- **禁止**对 `role=source` 的库清表。
+- 库必须是 `OPEN READ WRITE`。RMAN 若要还原的库已经关掉，会跳过清表（随后数据文件会被整库覆盖）。Data Pump 若用户同意清表，必须先清成功再导入。
 - 只清某些用户：`--owners SCOTT,HR`。
+- Data Pump 在不清表且 `TABLE_EXISTS=SKIP` 时会拒绝执行，避免留下旧行。这时要用户选择清表，或改用 `--table-exists REPLACE` 等明确策略。
 
-单独清表（仍只要备份库）：
+单独清表仍要用户同意：
 
 ```bash
-python ora_ssh.py wipe-tables --profile backup-database --dry-run
-python ora_ssh.py wipe-tables --profile backup-database --confirm CONFIRM_WIPE
+python ora_ssh.py wipe-tables --profile <name> --dry-run
+python ora_ssh.py wipe-tables --profile <name> --confirm CONFIRM_WIPE
 ```
 
 ## RMAN 还原
 
 ```bash
-python ora_ssh.py restore --profile backup-database --type rman \
-  --backup-dir /home/oracle/backup/from_source/20260101_020001 \
-  --arch-dir /home/oracle/backup/from_source/archivelog/20260101_020001 \
+python ora_ssh.py restore --profile <name> --type rman \
+  --backup-dir <实际备份目录> \
+  --arch-dir <实际归档目录> \
   --dbid 1234567890 --dry-run
 
-python ora_ssh.py restore --profile backup-database --type rman \
-  --backup-dir /home/oracle/backup/from_source/20260101_020001 \
-  --arch-dir /home/oracle/backup/from_source/archivelog/20260101_020001 \
+python ora_ssh.py restore --profile <name> --type rman \
+  --backup-dir <实际备份目录> \
+  --arch-dir <实际归档目录> \
   --dbid 1234567890 --confirm CONFIRM_RESTORE
 ```
 
-`--confirm CONFIRM_RESTORE` 会先清表再还原。模板步骤（单次 RMAN 会话，不要拆成多次 RMAN 以免丢掉 MOUNT/catalog）：
+没有用户同意时，不要加 `--wipe-tables`。模板步骤（单次 RMAN 会话，不要拆成多次 RMAN 以免丢掉 MOUNT/catalog）：
 
-1. （备份库 OPEN 时）DROP 所有业务表
+1. 仅当用户同意清表，且库仍 OPEN 时，DROP 业务表
 2. `SHUTDOWN IMMEDIATE`，不行再 `ABORT`
 3. `SET DBID` → `STARTUP NOMOUNT` → restore spfile → `STARTUP FORCE NOMOUNT`
 4. restore controlfile → `ALTER DATABASE MOUNT`
 5. `CATALOG START WITH '<backup>/' NOPROMPT`（有归档再 catalog 归档目录）
 6. `RESTORE DATABASE` + `RECOVER DATABASE`（PITR 则 `SET UNTIL SEQUENCE n THREAD 1`）
 7. 默认 `ALTER DATABASE OPEN RESETLOGS`
-8. `lsnrctl start`，必要时改 `local_listener` 指向目标 IP
+8. `lsnrctl start`，必要时改 `local_listener` 指向该主机 IP
 
 PITR：`--until-sequence` 用**下一**个序号（要应用到 seq 24010，则 UNTIL SEQUENCE 24011）。
 
@@ -63,14 +69,14 @@ PITR：`--until-sequence` 用**下一**个序号（要应用到 seq 24010，则 
 ## Data Pump 导入
 
 ```bash
-python ora_ssh.py restore --profile backup-database --type datapump \
-  --dump /home/oracle/backup/datapump/20260101_120000/exp_20260101_120000.dmp \
-  --schemas SCOTT --dry-run
+python ora_ssh.py restore --profile <name> --type datapump \
+  --dump <实际导出文件> \
+  --schemas SCOTT --table-exists REPLACE --dry-run
 ```
 
-`--table-exists SKIP|REPLACE|TRUNCATE|APPEND`。`--remap-schema OLD:NEW` 换用户。导入前会按上面规则清表；导入时目标库必须 OPEN。
+`--table-exists SKIP|REPLACE|TRUNCATE|APPEND`。`--remap-schema OLD:NEW` 换用户。导入前默认不清表；用户同意清表时才清。导入时要还原的库必须 OPEN。
 
 ## 失败时
 
-`poll --log` 看最后 40 行。常见原因：DBID 不对、备份集不在目标机、路径磁盘不够、controlfile 找不到、PITR 序号超出归档。
+`poll --log` 看最后 40 行。常见原因：DBID 不对、备份集不在要还原的机器上、路径磁盘不够、controlfile 找不到、PITR 序号超出归档。
 不要在半还原状态再开一次 `OPEN RESETLOGS` 碰运气；先看 `v$database.open_mode` 和 RMAN 日志。

@@ -201,14 +201,7 @@ def refuse_wipe_on_source(target: dict) -> None:
 def should_wipe_before_restore(args: argparse.Namespace, target: dict) -> bool:
     if args.skip_wipe:
         return False
-    if args.wipe_tables:
-        return True
-    role = target_role(target)
-    if role == "source":
-        return False
-    if role == "backup":
-        return True
-    return args.type == "datapump"
+    return bool(args.wipe_tables)
 
 
 def upload_template(
@@ -423,13 +416,15 @@ def run_wipe(client, target: dict, args: argparse.Namespace, allow_not_open: boo
 def cmd_backup(args: argparse.Namespace) -> int:
     target = resolve_target(args)
     date_tag = time.strftime("%Y%m%d_%H%M%S")
-    backup_root = target.get("backup_root") or "/home/oracle/backup/full"
+    if not args.backup_root:
+        die("backup needs --backup-root after checking the existing backup directory")
+    backup_root = args.backup_root
     if args.type in ("rman-l0", "rman-l1"):
         extra = {
             "BACKUP_ROOT": backup_root,
             "LEVEL": "0" if args.type == "rman-l0" else "1",
             "DATE_TAG": date_tag,
-            "COPY_ARCH": "0" if args.no_arch else "1",
+            "COPY_ARCH": "1" if args.copy_arch and not args.no_arch else "0",
             "LOG_DIR": args.log_dir or "/home/oracle/scripts/logs",
         }
         template = "backup_rman.sh"
@@ -475,10 +470,10 @@ def cmd_restore(args: argparse.Namespace) -> int:
         refuse_wipe_on_source(target)
     if (
         args.type == "datapump"
-        and args.skip_wipe
+        and not want_wipe
         and (args.table_exists or "SKIP").upper() == "SKIP"
     ):
-        die("datapump with --skip-wipe and TABLE_EXISTS=SKIP would keep old rows; use --wipe-tables or --table-exists REPLACE")
+        die("datapump without --wipe-tables and with TABLE_EXISTS=SKIP would keep old rows; use --wipe-tables or --table-exists REPLACE")
     if args.dry_run:
         pass
     elif args.confirm != CONFIRM_TOKEN:
@@ -533,7 +528,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
     print(f"WIPE_BEFORE_RESTORE={'yes' if want_wipe else 'no'}")
     if args.dry_run:
         if want_wipe:
-            print("WIPE_PLAN=drop all non-Oracle user tables on backup-database, then restore")
+            print("WIPE_PLAN=drop all non-Oracle user tables on the named database, then restore")
         src = REMOTE_TEMPLATES / template
         print("---- remote template (will substitute env) ----")
         print(src.read_text(encoding="utf-8"))
@@ -702,6 +697,7 @@ def main() -> int:
     p_bak.add_argument("--schemas")
     p_bak.add_argument("--full", action="store_true")
     p_bak.add_argument("--no-arch", action="store_true")
+    p_bak.add_argument("--copy-arch", action="store_true", help="switch and copy archive logs only when the user agrees")
     p_bak.add_argument("--log-dir")
     p_bak.add_argument("--foreground", action="store_true")
     p_bak.set_defaults(func=cmd_backup)

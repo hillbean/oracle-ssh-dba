@@ -7,14 +7,17 @@ set -euo pipefail
 LEVEL="${LEVEL:-0}"
 TAG_PREFIX="${TAG_PREFIX:-ORA_SSH_L${LEVEL}}"
 DATE_TAG="${DATE_TAG:-$(date +%Y%m%d_%H%M%S)}"
-COPY_ARCH="${COPY_ARCH:-1}"
+COPY_ARCH="${COPY_ARCH:-0}"
 
 export PATH="$ORACLE_HOME/bin:$PATH"
 
 BACKUP_SET_DIR="${BACKUP_ROOT}/${DATE_TAG}"
 ARCH_STAGE="${BACKUP_ROOT}/${DATE_TAG}_archivelog"
 LOG_DIR="${LOG_DIR}"
-mkdir -p "$BACKUP_SET_DIR" "$ARCH_STAGE" "$LOG_DIR"
+mkdir -p "$BACKUP_SET_DIR" "$LOG_DIR"
+if [ "$COPY_ARCH" = "1" ]; then
+  mkdir -p "$ARCH_STAGE"
+fi
 LOG_FILE="${LOG_DIR}/ora_ssh_l${LEVEL}_${DATE_TAG}.log"
 TAG_FILE="${LOG_DIR}/ora_ssh_backup_latest.tag"
 
@@ -55,9 +58,11 @@ EOF
     exit 1
   fi
 
-  sqlplus -s / as sysdba <<'SQL'
+  if [ "$COPY_ARCH" = "1" ]; then
+    sqlplus -s / as sysdba <<'SQL'
 ALTER SYSTEM ARCHIVE LOG CURRENT;
 SQL
+  fi
 
   if [ "$COPY_ARCH" = "1" ]; then
     SEQ_END=$(sqlplus -s / as sysdba <<'SQL'

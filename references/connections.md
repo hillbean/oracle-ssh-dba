@@ -12,12 +12,7 @@ python ora_ssh.py init-config
 
 已存在则不覆盖。`--force` 才重写。把示例主机名改成你的实际环境。
 
-**不要填 `oracle_home`、`backup_root`。** 登录后自动确认：
-
-- `ORACLE_HOME`：oratab / pmon / sqlplus
-- 备份目录：oracle 用户家目录下
-  - 源库 `role=source` → `$HOME/backup/full`
-  - 备份库 `role=backup` → `$HOME/backup/from_source`
+**不要按角色填写或推断备份目录。** 登录后先看这台机器上已有的备份脚本、定时任务和实际目录。`ORACLE_HOME` 从 oratab / pmon / sqlplus 确认。
 
 ```json
 {
@@ -45,11 +40,12 @@ python ora_ssh.py init-config
 
 | 字段 | 说明 |
 |------|------|
-| `role` | `source` 禁止清表、备份写到 `backup/full`；`backup` 还原前清表、目录为 `backup/from_source` |
+| `role` | `source` 禁止清表。角色不决定备份目录，也不决定还原前是否清表 |
 | `ssh_pass_file` | 一行密码，UTF-8。与 `ssh_key` 二选一 |
 | `ssh_key` | 私钥路径 |
 | `oracle_user` | 默认 `oracle`。SSH 若已是 oracle，不再 `su` |
 | `oracle_sid` | 多实例时填写；单实例可省略，登录后从 pmon 探测 |
+| `backup_root` | 可选记录。自带备份仍要求命令行给出 `--backup-root`，避免误用旧的默认目录 |
 
 命令行 `--host/--user/--pass-file/--sid` 会覆盖 profile。
 
@@ -61,7 +57,7 @@ python ora_ssh.py init-config
 pip install -r %USERPROFILE%\.cursor\skills\oracle-ssh-dba\scripts\requirements.txt
 ```
 
-需要能访问目标网段。本机可以没有 Oracle 客户端。
+需要能访问要连接的网段。本机可以没有 Oracle 客户端。
 
 ## 鉴权顺序
 
