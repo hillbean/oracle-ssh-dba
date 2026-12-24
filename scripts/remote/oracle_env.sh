@@ -39,11 +39,22 @@ if [ -z "${ORACLE_HOME:-}" ] && command -v sqlplus >/dev/null 2>&1; then
 fi
 
 ORACLE_USER_HOME=$(_ora_user_home)
-if [ -z "${ORACLE_USER_HOME:-}" ]; then
-  ORACLE_USER_HOME=${HOME:-/home/oracle}
-fi
+case "${ORACLE_USER_HOME:-}" in
+  ""|"~"*)
+    # Lookup failed. The job runs as the oracle OS user, so its HOME is that
+    # user's home. Do not assume a fixed home such as /home/oracle.
+    ORACLE_USER_HOME="${HOME:-}"
+    ;;
+esac
+case "${ORACLE_USER_HOME:-}" in
+  ""|"~"*) ORACLE_USER_HOME="" ;;
+esac
 
 if [ -z "${LOG_DIR:-}" ]; then
+  if [ -z "${ORACLE_USER_HOME:-}" ]; then
+    echo "ERROR=cannot resolve the home directory of OS user ${ORACLE_OS_USER:-oracle}; pass --log-dir" >&2
+    return 2 2>/dev/null || exit 2
+  fi
   LOG_DIR="${ORACLE_USER_HOME}/scripts/logs"
 fi
 

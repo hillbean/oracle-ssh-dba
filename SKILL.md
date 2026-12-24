@@ -77,7 +77,7 @@ python scripts/ora_ssh.py oracle --profile <name> "crontab -l"
 ```bash
 python scripts/ora_ssh.py backup --profile <name> --type rman-l0 --backup-root <实际目录>
 python scripts/ora_ssh.py backup --profile <name> --type datapump --schemas SCOTT --backup-root <实际目录>
-python scripts/ora_ssh.py poll --profile <name> --log /home/oracle/scripts/logs/<log>
+python scripts/ora_ssh.py poll --profile <name> --log <备份输出中 LOG= 后面的路径>
 ```
 
 逻辑导出才用 Data Pump。备份前看磁盘，备份目录要写得下。默认不切换、不拷贝归档。用户同意带上归档时，才加 `--copy-arch`。细节见 [references/backup.md](references/backup.md)。

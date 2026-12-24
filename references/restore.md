@@ -55,11 +55,13 @@ python scripts/ora_ssh.py restore --profile <name> --type rman \
 3. `SET DBID` → `STARTUP NOMOUNT` → restore spfile → `STARTUP FORCE NOMOUNT`
 4. restore controlfile → `ALTER DATABASE MOUNT`
 5. `CATALOG START WITH '<backup>/' NOPROMPT`（有归档再 catalog 归档目录）
-6. `RESTORE DATABASE` + `RECOVER DATABASE`（PITR 则 `SET UNTIL SEQUENCE n THREAD 1`）
+6. `RESTORE DATABASE` + `RECOVER DATABASE`（PITR 则 `SET UNTIL SEQUENCE n THREAD t`）
 7. 默认 `ALTER DATABASE OPEN RESETLOGS`
-8. `lsnrctl start`，必要时改 `local_listener` 指向该主机 IP
+8. `lsnrctl start`；只有给出 `--listener-host` 时，才把 `local_listener` 改成该主机，未给出时不改监听
 
 PITR：`--until-sequence` 用**下一**个序号（要应用到 seq 24010，则 UNTIL SEQUENCE 24011）。
+
+PITR 的 redo thread：给出 `--thread` 时用该 thread。未给出时，在 `ALTER DATABASE MOUNT` 之后、`RECOVER` 之前，在同一次 RMAN 会话里用 `HOST` 查出 `V$LOG` 中不同的 `THREAD#`：只有一个 thread 就用它；多于一个 thread 时停止，提示用 `--thread` 指定，不假定 thread 1；查询失败或查不到 thread 时也停止。停止时数据库保持 MOUNT，不执行 restore/recover。`--dry-run` 不连库，只打印模板；thread 在真正执行时才确定。
 
 `--no-resetlogs` 只恢复到 MOUNT，留给用户自己 OPEN。
 

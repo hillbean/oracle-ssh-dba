@@ -19,7 +19,7 @@ python scripts/ora_ssh.py oracle --profile <name> "crontab -l"
 
 ```bash
 python scripts/ora_ssh.py backup --profile <name> --type rman-l0 --backup-root <实际目录>
-python scripts/ora_ssh.py poll --profile <name> --log /home/oracle/scripts/logs/ora_ssh_l0_<TAG>.log
+python scripts/ora_ssh.py poll --profile <name> --log <备份输出中 LOG= 后面的路径>
 ```
 
 没有 `--backup-root` 时，命令会拒绝执行。

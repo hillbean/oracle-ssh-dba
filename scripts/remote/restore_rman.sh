@@ -8,6 +8,7 @@ set -euo pipefail
 : "${DBID:?}"
 ARCH_DIR="${ARCH_DIR:-}"
 UNTIL_SEQUENCE="${UNTIL_SEQUENCE:-}"
+export THREAD="${THREAD:-}"
 OPEN_RESETLOGS="${OPEN_RESETLOGS:-1}"
 LISTENER_HOST="${LISTENER_HOST:-}"
 LISTENER_PORT="${LISTENER_PORT:-1521}"
@@ -92,6 +93,80 @@ DATE_TAG="${DATE_TAG:-$(date +%Y%m%d_%H%M%S)}"
 mkdir -p "$LOG_DIR"
 LOG_FILE="${LOG_DIR}/ora_ssh_restore_${DATE_TAG}.log"
 
+
+# PITR redo thread. An explicit THREAD (--thread) is used as given. Otherwise,
+# after ALTER DATABASE MOUNT and before RECOVER, the same RMAN session runs
+# HOST to detect the distinct THREAD# values in V$LOG, then runs the generated
+# command file. Exactly one thread: use it. More than one, or detection
+# failed: write a statement that stops RMAN with an error, so restore/recover
+# and OPEN RESETLOGS are not run and the database stays MOUNTED.
+if [ -n "$THREAD" ]; then
+  case "$THREAD" in
+    *[!0-9]*|0) echo "ERROR=--thread must be a positive integer: $THREAD"; exit 2 ;;
+  esac
+fi
+export PITR_CMD="$LOG_DIR/ora_ssh_pitr_until_${DATE_TAG}.rman"
+PITR_SH="$LOG_DIR/ora_ssh_pitr_thread_${DATE_TAG}.sh"
+if [ -n "$UNTIL_SEQUENCE" ]; then
+  cat > "$PITR_SH" <<'PITR'
+#!/bin/bash
+# Called by RMAN HOST while the database is MOUNTED. Writes $PITR_CMD.
+set -uo pipefail
+out="${PITR_CMD:?}"
+stop_pitr() {
+  echo "ERROR=$1"
+  echo "ORA_SSH_STOP_PITR_$2;" > "$out"
+  exit 0
+}
+if [ -n "${THREAD:-}" ]; then
+  thread="$THREAD"
+  echo "PITR_THREAD=$thread SOURCE=--thread"
+else
+  rows=$(sqlplus -s / as sysdba <<'SQL'
+WHENEVER OSERROR EXIT FAILURE
+WHENEVER SQLERROR EXIT FAILURE
+SET HEADING OFF FEEDBACK OFF PAGESIZE 0 VERIFY OFF ECHO OFF TRIMSPOOL ON
+SELECT 'THREAD=' || thread# FROM (SELECT DISTINCT thread# FROM v$log ORDER BY thread#);
+EXIT;
+SQL
+  )
+  qrc=$?
+  if [ "$qrc" -ne 0 ]; then
+    stop_pitr "cannot detect redo threads from V\$LOG (sqlplus rc=$qrc); rerun with --thread <n>" detect_failed
+  fi
+  threads=()
+  while IFS= read -r line; do
+    line=${line//[[:space:]]/}
+    [ -z "$line" ] && continue
+    case "$line" in
+      THREAD=*) ;;
+      *) stop_pitr "unexpected output while detecting redo threads; rerun with --thread <n>" detect_failed ;;
+    esac
+    n=${line#THREAD=}
+    case "$n" in
+      ""|*[!0-9]*) stop_pitr "unexpected output while detecting redo threads; rerun with --thread <n>" detect_failed ;;
+    esac
+    threads+=("$n")
+  done <<< "$rows"
+  if [ "${#threads[@]}" -eq 0 ]; then
+    stop_pitr "no redo thread found in V\$LOG; rerun with --thread <n>" detect_failed
+  elif [ "${#threads[@]}" -gt 1 ]; then
+    stop_pitr "multiple redo threads found (${threads[*]}); rerun with --thread <n>" multiple_threads
+  fi
+  thread="${threads[0]}"
+  echo "PITR_THREAD=$thread SOURCE=detected"
+fi
+cat > "$out" <<EOF
+SET UNTIL SEQUENCE ${UNTIL_SEQUENCE} THREAD ${thread};
+RESTORE DATABASE;
+RECOVER DATABASE;
+EOF
+PITR
+  chmod 755 "$PITR_SH"
+  # Until detection succeeds, the command file stops RMAN.
+  echo "ORA_SSH_STOP_PITR_not_prepared;" > "$PITR_CMD"
+fi
+
 ARCH_SQL=""
 if [ -n "$ARCH_DIR" ]; then
   ARCH_SQL="CATALOG START WITH '${ARCH_DIR}/' NOPROMPT;"
@@ -99,11 +174,8 @@ fi
 
 if [ -n "$UNTIL_SEQUENCE" ]; then
   RESTORE_SQL="
-RUN {
-  SET UNTIL SEQUENCE ${UNTIL_SEQUENCE} THREAD 1;
-  RESTORE DATABASE;
-  RECOVER DATABASE;
-}
+HOST 'bash $PITR_SH';
+@$PITR_CMD
 "
 else
   RESTORE_SQL="

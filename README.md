@@ -91,7 +91,7 @@ $py = "scripts/ora_ssh.py"
 
 python $py inspect --profile oracle-db
 python $py backup --profile oracle-db --type rman-l0 --backup-root <实际目录>
-python $py poll --profile oracle-db --log /home/oracle/scripts/logs/ora_ssh_l0_<TAG>.log
+python $py poll --profile oracle-db --log <备份输出中 LOG= 后面的路径>
 
 python $py restore --profile oracle-db --type rman --backup-dir <dir> --dbid <dbid> --dry-run
 python $py restore --profile oracle-db --type rman --backup-dir <dir> --dbid <dbid> --confirm CONFIRM_RESTORE

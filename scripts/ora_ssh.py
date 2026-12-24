@@ -215,6 +215,8 @@ def oracle_env(target: dict, extra: dict | None = None) -> dict[str, str]:
         env["ORACLE_SID"] = str(target["oracle_sid"])
     if target.get("oracle_home"):
         env["ORACLE_HOME"] = str(target["oracle_home"])
+    if target.get("oracle_user") and target.get("oracle_user") != "oracle":
+        env["ORACLE_OS_USER"] = str(target["oracle_user"])
     if extra:
         env.update({k: str(v) for k, v in extra.items() if v is not None})
     return env
@@ -237,7 +239,6 @@ def cmd_init_config(args: argparse.Namespace) -> int:
                 "ssh_user": "root",
                 "ssh_pass_file": str(Path.home() / "ssh.pass"),
                 "oracle_sid": "orcl",
-                "oracle_home": "/u01/app/oracle/product/19.0.0/dbhome_1",
             },
         }
     }
@@ -354,21 +355,58 @@ def start_job(
     return run(client, wrap_as_oracle(target, f"bash {launcher}"), timeout=30, get_pty=pty)
 
 
+def resolve_log_dir(client, target: dict, log_dir: str | None) -> str:
+    """Remote log directory used for the printed LOG=/WIPE_LOG=/POLL lines.
+
+    An explicit --log-dir wins. Otherwise ask the server for the oracle OS
+    user's home the same way scripts/remote/oracle_env.sh does (getent passwd,
+    then the home of a login shell of that user) and append /scripts/logs.
+    Never guesses a path: if the home cannot be resolved, stop and ask for
+    --log-dir.
+    """
+    if log_dir:
+        return log_dir
+    user = str(target.get("oracle_user") or "oracle")
+    probe = (
+        f"u={sh_quote(user)}; h=''; "
+        "if command -v getent >/dev/null 2>&1; then "
+        "h=$(getent passwd \"$u\" | cut -d: -f6); "
+        "else h=$(eval echo \"~$u\"); fi; "
+        "case \"$h\" in ''|'~'*) "
+        "if [ \"$(id -un)\" = \"$u\" ]; then h=${HOME:-}; "
+        "else h=$(su - \"$u\" -c 'printf %s \"${HOME:-}\"' 2>/dev/null); fi;; esac; "
+        "printf 'ORA_USER_HOME=%s\\n' \"$h\""
+    )
+    rc, out, _err = run(client, "bash -c " + sh_quote(probe), timeout=30)
+    home = ""
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("ORA_USER_HOME="):
+            home = line[len("ORA_USER_HOME="):].strip()
+    if rc != 0 or not home.startswith("/") or home == "/":
+        die(
+            f"cannot resolve the home directory of OS user {user!r} on {target['host']}; "
+            "pass --log-dir <remote log directory>"
+        )
+    return home.rstrip("/") + "/scripts/logs"
+
+
 def run_wipe(client, target: dict, args: argparse.Namespace, allow_not_open: bool) -> int:
     date_tag = time.strftime("%Y%m%d_%H%M%S")
     owners = getattr(args, "owners", None) or ""
     extra = {
-        "LOG_DIR": getattr(args, "log_dir", None) or "/home/oracle/scripts/logs",
+        "LOG_DIR": getattr(args, "log_dir", None) or "",
         "DATE_TAG": date_tag,
         "OWNERS": owners,
         "ALLOW_NOT_OPEN": "1" if allow_not_open else "0",
     }
+    log_dir = resolve_log_dir(client, target, extra["LOG_DIR"])
     _job, wrap = upload_template(client, "wipe_user_tables.sh", oracle_env(target, extra))
     timeout = int(getattr(args, "wipe_timeout", 0) or 0) or max(int(args.timeout), 1800)
     print(f"WIPE_HOST={target['host']}")
     print(f"WIPE_SID={target.get('oracle_sid', '')}")
     print(f"WIPE_OWNERS={owners or 'ALL_USER'}")
-    print(f"WIPE_LOG={extra['LOG_DIR']}/ora_ssh_wipe_{date_tag}.log")
+    print(f"WIPE_LOG={log_dir}/ora_ssh_wipe_{date_tag}.log")
     rc, out, err = run(
         client,
         wrap_as_oracle(target, f"bash {wrap}"),
@@ -393,10 +431,10 @@ def cmd_backup(args: argparse.Namespace) -> int:
             "LEVEL": "0" if args.type == "rman-l0" else "1",
             "DATE_TAG": date_tag,
             "COPY_ARCH": "1" if args.copy_arch and not args.no_arch else "0",
-            "LOG_DIR": args.log_dir or "/home/oracle/scripts/logs",
+            "LOG_DIR": args.log_dir or "",
         }
         template = "backup_rman.sh"
-        log = f"{extra['LOG_DIR']}/ora_ssh_l{extra['LEVEL']}_{date_tag}.log"
+        log_name = f"ora_ssh_l{extra['LEVEL']}_{date_tag}.log"
         backup_dir = f"{backup_root}/{date_tag}"
     else:
         extra = {
@@ -404,15 +442,18 @@ def cmd_backup(args: argparse.Namespace) -> int:
             "DATE_TAG": date_tag,
             "SCHEMAS": args.schemas or "",
             "FULL": "1" if args.full else "0",
-            "LOG_DIR": args.log_dir or "/home/oracle/scripts/logs",
+            "LOG_DIR": args.log_dir or "",
         }
         template = "backup_dp.sh"
-        log = f"{extra['LOG_DIR']}/ora_ssh_dp_{date_tag}.log"
+        log_name = f"ora_ssh_dp_{date_tag}.log"
         backup_dir = f"{backup_root}/datapump/{date_tag}"
         if not args.full and not args.schemas:
             die("datapump needs --schemas SCOTT,HR or --full")
     client = connect(target)
     try:
+        # Background jobs return before the remote script prints OK LOG=,
+        # so resolve the real remote log directory before printing POLL.
+        log = f"{resolve_log_dir(client, target, args.log_dir)}/{log_name}"
         job_dir, wrap = upload_template(client, template, oracle_env(target, extra))
         rc, out, err = start_job(
             client, target, job_dir, wrap, args.timeout, args.foreground, args.pty
@@ -449,7 +490,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         )
     date_tag = time.strftime("%Y%m%d_%H%M%S")
     extra: dict[str, str] = {
-        "LOG_DIR": args.log_dir or "/home/oracle/scripts/logs",
+        "LOG_DIR": args.log_dir or "",
         "DATE_TAG": date_tag,
     }
     if args.type == "rman":
@@ -466,14 +507,18 @@ def cmd_restore(args: argparse.Namespace) -> int:
                 "ARCH_DIR": args.arch_dir or "",
                 "UNTIL_SEQUENCE": str(args.until_sequence) if args.until_sequence else "",
                 "OPEN_RESETLOGS": "0" if args.no_resetlogs else "1",
-                "LISTENER_HOST": args.listener_host or target["host"],
+                "THREAD": str(args.thread) if args.thread else "",
             }
         )
+        # Change local_listener only when the user names the listener host.
+        if args.listener_host:
+            extra["LISTENER_HOST"] = args.listener_host
         template = "restore_rman.sh"
         summary = (
             f"RMAN restore host={target['host']} sid={target.get('oracle_sid')} "
             f"dbid={args.dbid} backup={args.backup_dir} arch={args.arch_dir or '-'} "
-            f"until={args.until_sequence or '-'} resetlogs={'no' if args.no_resetlogs else 'yes'}"
+            f"until={args.until_sequence or '-'} thread={args.thread or 'detect'} "
+            f"listener_host={args.listener_host or 'unchanged'} resetlogs={'no' if args.no_resetlogs else 'yes'}"
         )
     else:
         if not args.dump:
@@ -507,6 +552,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return 0
     client = connect(target)
     try:
+        log_dir = resolve_log_dir(client, target, args.log_dir)
         if args.type == "rman":
             locate_extra = dict(extra)
             locate_extra["LOCATE_ONLY"] = "1"
@@ -529,7 +575,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         rc, out, err = start_job(
             client, target, job_dir, wrap, args.timeout, args.foreground, args.pty
         )
-        log = f"{extra['LOG_DIR']}/ora_ssh_{'restore' if args.type == 'rman' else 'impdp'}_{date_tag}.log"
+        log = f"{log_dir}/ora_ssh_{'restore' if args.type == 'rman' else 'impdp'}_{date_tag}.log"
         print(f"HOST={target['host']}")
         print(f"JOB_DIR={job_dir}")
         print(f"LOG={log}")
@@ -691,12 +737,13 @@ def main() -> int:
     p_res.add_argument("--arch-dir")
     p_res.add_argument("--dbid")
     p_res.add_argument("--until-sequence", type=int)
+    p_res.add_argument("--thread", type=int, help="redo thread for --until-sequence; detected after MOUNT when omitted")
     p_res.add_argument("--dump")
     p_res.add_argument("--schemas")
     p_res.add_argument("--full", action="store_true")
     p_res.add_argument("--table-exists", default="SKIP")
     p_res.add_argument("--remap-schema")
-    p_res.add_argument("--listener-host")
+    p_res.add_argument("--listener-host", help="set local_listener to this host after restore; unchanged when omitted")
     p_res.add_argument("--no-resetlogs", action="store_true")
     p_res.add_argument("--log-dir")
     p_res.add_argument("--foreground", action="store_true")
